@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KYB Flow · review queue</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --ink:#1b1f24; --muted:#636c76; --line:#e3e6ea;
+          --low:#1f883d; --med:#bf8700; --high:#cf222e; --accent:#0969da; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--ink); }
+  header { display:flex; align-items:center; gap:16px; padding:14px 20px; background:var(--card); border-bottom:1px solid var(--line); }
+  header h1 { font-size:17px; margin:0; }
+  header .sub { color:var(--muted); }
+  #vendors { margin-left:auto; display:flex; gap:8px; flex-wrap:wrap; }
+  .vchip { font-size:12px; padding:3px 8px; border:1px solid var(--line); border-radius:999px; background:#fafbfc; }
+  main { display:grid; grid-template-columns: 380px 1fr; gap:16px; padding:16px 20px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px; }
+  .tabs { display:flex; gap:6px; margin-bottom:10px; flex-wrap:wrap; }
+  .tabs button { border:1px solid var(--line); background:#fff; border-radius:6px; padding:4px 10px; cursor:pointer; }
+  .tabs button.on { background:var(--ink); color:#fff; border-color:var(--ink); }
+  .row { padding:10px; border:1px solid var(--line); border-radius:8px; margin-bottom:8px; cursor:pointer; }
+  .row:hover, .row.on { border-color:var(--accent); }
+  .row .name { font-weight:600; }
+  .meta { color:var(--muted); font-size:12px; }
+  .pill { display:inline-block; font-size:11px; font-weight:600; padding:2px 7px; border-radius:999px; color:#fff; }
+  .LOW { background:var(--low); } .MEDIUM { background:var(--med); } .HIGH { background:var(--high); }
+  .st { font-size:11px; padding:2px 7px; border-radius:4px; background:#eef1f4; }
+  .PASS { color:var(--low); } .WARN { color:var(--med); } .FAIL, .ERROR { color:var(--high); }
+  h2 { font-size:16px; margin:0 0 4px; } h3 { font-size:13px; margin:16px 0 6px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); }
+  ul { margin:4px 0; padding-left:18px; }
+  .checks { display:grid; grid-template-columns:repeat(3,1fr); gap:10px; }
+  .check { border:1px solid var(--line); border-radius:8px; padding:10px; }
+  .check .attempts { font-family:ui-monospace,Menlo,monospace; font-size:11px; color:var(--muted); margin-top:6px; white-space:pre-wrap; }
+  .summary { background:#f3f8ff; border:1px solid #cfe2ff; border-radius:8px; padding:10px; }
+  textarea, input { width:100%; padding:7px; border:1px solid var(--line); border-radius:6px; font:inherit; }
+  .btns { display:flex; gap:8px; margin-top:8px; }
+  .btns button, form button { padding:7px 14px; border-radius:6px; border:1px solid var(--line); cursor:pointer; font-weight:600; }
+  .approve { background:var(--low); color:#fff; border-color:var(--low)!important; }
+  .reject { background:var(--high); color:#fff; border-color:var(--high)!important; }
+  .err { color:var(--high); margin-top:6px; }
+  form label { display:block; font-size:12px; color:var(--muted); margin-top:8px; }
+  details summary { cursor:pointer; font-weight:600; }
+  @media (max-width: 900px) { main { grid-template-columns:1fr; } .checks { grid-template-columns:1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>KYB Flow</h1><span class="sub">business onboarding checks and review queue</span>
+  <div id="vendors"></div>
+</header>
+<main>
+  <section>
+    <div class="card">
+      <div class="tabs" id="tabs"></div>
+      <div id="queue"></div>
+    </div>
+    <div class="card" style="margin-top:16px">
+      <details>
+        <summary>Open a new case</summary>
+        <form id="newCase">
+          <label>Legal name</label><input name="legalName" required>
+          <label>GSTIN</label><input name="gstin" required>
+          <label>CIN</label><input name="cin" required>
+          <label>Directors, one per line</label><textarea name="directors" rows="3"></textarea>
+          <div class="btns"><button type="submit">Run checks</button></div>
+          <div class="err" id="newErr"></div>
+        </form>
+      </details>
+    </div>
+  </section>
+  <section class="card" id="detail"><p class="meta">Pick a case from the queue.</p></section>
+</main>
+<script>
+const TABS = [["IN_REVIEW","Needs review"],["","All"],["AUTO_APPROVED","Auto approved"],["APPROVED","Approved"],["REJECTED","Rejected"]];
+let tab = "IN_REVIEW", current = null;
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const api = async (url, opts) => {
+  const r = await fetch(url, opts);
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(body.detail || r.statusText);
+  return body;
+};
+
+function renderTabs() {
+  document.getElementById("tabs").innerHTML = TABS.map(([v,l]) =>
+    `<button class="${v===tab?"on":""}" data-v="${v}">${l}</button>`).join("");
+  document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => { tab = b.dataset.v; load(); });
+}
+
+async function load() {
+  renderTabs();
+  const list = await api("/api/cases" + (tab ? "?status=" + tab : ""));
+  document.getElementById("queue").innerHTML = list.length ? list.map(c => `
+    <div class="row ${c.id===current?"on":""}" data-id="${c.id}">
+      <div class="name">${esc(c.legalName)}</div>
+      <div class="meta"><span class="pill ${c.riskLevel}">${c.riskLevel} ${c.riskScore}</span>
+        <span class="st">${c.status.replace("_"," ")}</span> · ${c.findings} finding(s) · #${c.id}</div>
+    </div>`).join("") : `<p class="meta">Nothing here.</p>`;
+  document.querySelectorAll(".row").forEach(r => r.onclick = () => show(+r.dataset.id));
+  loadVendors();
+}
+
+async function loadVendors() {
+  const v = await api("/api/vendors");
+  document.getElementById("vendors").innerHTML = v.stats.map(s => {
+    const ok = s.calls ? Math.round(100 * (s.calls - s.failures) / s.calls) : 100;
+    return `<span class="vchip" title="${s.type}">${esc(s.vendor)} · ${ok}% ok · ${s.avgLatencyMs} ms</span>`;
+  }).join("");
+}
+
+async function show(id) {
+  current = id;
+  const d = await api("/api/cases/" + id);
+  const c = d.kybCase, s = d.summary;
+  document.getElementById("detail").innerHTML = `
+    <h2>${esc(c.legalName)} <span class="pill ${c.riskLevel}">${c.riskLevel} ${c.riskScore}</span></h2>
+    <div class="meta">GSTIN ${esc(c.gstin)} · CIN ${esc(c.cin)} · directors: ${d.directors.map(esc).join(", ") || "none given"} · <span class="st">${c.status.replace("_"," ")}</span></div>
+    ${s ? `<h3>Reviewer summary <span class="meta">(${esc(d.summaryBy)})</span></h3>
+      <div class="summary">${esc(s.summary)}<br><b>Suggestion:</b> ${esc(s.suggestion)}
+      ${s.askTheBusiness?.length ? `<ul>${s.askTheBusiness.map(q => `<li>${esc(q)}</li>`).join("")}</ul>` : ""}</div>` : ""}
+    <h3>Why this score</h3>
+    ${d.riskReasons.length ? `<ul>${d.riskReasons.map(r => `<li>${esc(r)}</li>`).join("")}</ul>` : `<p class="meta">No findings.</p>`}
+    <h3>Checks</h3>
+    <div class="checks">${d.checks.map(k => `
+      <div class="check"><b>${k.type}</b> <span class="${k.outcome}">${k.outcome}</span>
+        <div class="meta">via ${esc(k.vendor || "none")} · ${k.latencyMs} ms ${k.fellBack ? "· failover used" : ""}</div>
+        ${k.findings.length ? `<ul>${k.findings.map(f => `<li>${esc(f)}</li>`).join("")}</ul>` : ""}
+        <div class="attempts">${k.attempts.map(esc).join("\n")}</div>
+      </div>`).join("")}</div>
+    ${c.status === "IN_REVIEW" ? `
+      <h3>Decision</h3>
+      <input id="reviewer" placeholder="Your name" value="reviewer">
+      <textarea id="note" rows="2" placeholder="Note (needed to reject, and a real reason to approve over a sanctions match)" style="margin-top:6px"></textarea>
+      <div class="btns"><button class="approve" data-d="APPROVE">Approve</button><button class="reject" data-d="REJECT">Reject</button>
+        <button id="rerun">Re-run checks</button></div>
+      <div class="err" id="decErr"></div>` : d.decidedBy ? `<h3>Decision</h3><p>${c.status} by ${esc(d.decidedBy)}${d.decisionNote ? ": " + esc(d.decisionNote) : ""}</p>` : ""}
+    <h3>Audit trail</h3>
+    <ul>${d.events.map(e => `<li><span class="meta">${new Date(e.at).toLocaleString()}</span> <b>${esc(e.action)}</b> by ${esc(e.actor)}${e.note ? " · " + esc(e.note) : ""}</li>`).join("")}</ul>`;
+  document.querySelectorAll("[data-d]").forEach(b => b.onclick = async () => {
+    try {
+      await api(`/api/cases/${id}/decision`, { method:"POST", headers:{"Content-Type":"application/json"},
+        body: JSON.stringify({ decision:b.dataset.d, reviewer:document.getElementById("reviewer").value, note:document.getElementById("note").value }) });
+      await load(); await show(id);
+    } catch (e) { document.getElementById("decErr").textContent = e.message; }
+  });
+  const rr = document.getElementById("rerun");
+  if (rr) rr.onclick = async () => { await api(`/api/cases/${id}/rerun`, { method:"POST", headers:{"X-Actor":"reviewer"} }); await load(); await show(id); };
+  load();
+}
+
+document.getElementById("newCase").onsubmit = async ev => {
+  ev.preventDefault();
+  const f = new FormData(ev.target);
+  try {
+    const d = await api("/api/cases", { method:"POST", headers:{"Content-Type":"application/json","X-Actor":"dashboard"},
+      body: JSON.stringify({ legalName:f.get("legalName"), gstin:f.get("gstin"), cin:f.get("cin"),
+        directors:String(f.get("directors")).split("\n").map(s => s.trim()).filter(Boolean) }) });
+    ev.target.reset(); document.getElementById("newErr").textContent = "";
+    tab = ""; await load(); await show(d.kybCase.id);
+  } catch (e) { document.getElementById("newErr").textContent = e.message; }
+};
+load();
+</script>
+</body>
+</html>
